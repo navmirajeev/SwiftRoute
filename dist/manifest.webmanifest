@@ -1,0 +1,9 @@
+{
+  "name": "SwiftRoute Sentinel",
+  "short_name": "SwiftRoute",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f7fb",
+  "theme_color": "#101c2e",
+  "description": "Offline-ready logistics operations demo"
+}
