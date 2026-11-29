@@ -10,7 +10,15 @@ import {
 import "./App.css";
 
 const CITIES = ["Dubai", "Abu Dhabi", "Sharjah"];
-const FIRST_NAMES = ["Aarav", "Maya", "Omar", "Lina", "Zayd", "Sara", "Rohan", "Noor", "Adam", "Leila", "Kabir", "Mariam", "Yusuf", "Aisha", "Ibrahim"];
+const DRIVER_NAMES = [
+  "Daniel", "Fatima", "Hassan", "Priya", "Marcus",
+  "Amira", "Ethan", "Layla", "Khalid", "Nadia",
+  "Zain", "Elena", "Rafael", "Tariq", "Sophie"];
+
+const CUSTOMER_FIRST_NAMES = [
+  "Aarav", "Maya", "Omar", "Lina", "Zayd",
+  "Sara", "Rohan", "Noor", "Adam", "Leila",
+  "Kabir", "Mariam", "Yusuf", "Aisha", "Ibrahim"];
 const AREAS = {
   Dubai: ["Business Bay", "JLT", "Al Barsha", "Deira", "Dubai Marina", "Downtown"],
   "Abu Dhabi": ["Al Reem Island", "Khalidiya", "Mussafah", "Al Zahiyah", "Yas Island"],
@@ -40,11 +48,11 @@ function createDeliveries() {
     ));
     return {
       id: `SR${String(1001 + i).padStart(4, "0")}`,
-      customer: `${FIRST_NAMES[i % FIRST_NAMES.length]} ${["Khan", "Patel", "Ali", "Thomas", "Hassan", "Sharma"][i % 6]}`,
+      customer: `${CUSTOMER_FIRST_NAMES[i % CUSTOMER_FIRST_NAMES.length]} ${["Khan", "Patel", "Ali", "Thomas", "Hassan", "Sharma"][i % 6]}`,
       city,
       area: AREAS[city][i % AREAS[city].length],
       driverId: `D${String(driverIndex + 1).padStart(2, "0")}`,
-      driver: FIRST_NAMES[driverIndex],
+      driver: DRIVER_NAMES[driverIndex],
       status,
       distance,
       minutesLeft,
@@ -263,7 +271,7 @@ function App() {
   const drivers = Array.from({ length: 15 }, (_, i) => {
     const id = `D${String(i + 1).padStart(2, "0")}`;
     const own = deliveries.filter(d => d.driverId === id);
-    return { id, name: own[0]?.driver || FIRST_NAMES[i], total: own.length, active: own.filter(d => d.status !== "Completed").length, delayed: own.filter(d => d.status === "Delayed").length };
+    return { id, name: own[0]?.driver || DRIVER_NAMES[i], total: own.length, active: own.filter(d => d.status !== "Completed").length, delayed: own.filter(d => d.status === "Delayed").length };
   });
 
   const pageTitle = navItems.find(n => n.id === page)?.label || "Overview";
@@ -338,6 +346,71 @@ function PageIntro({ eyebrow, title, description, action }) {
 function MetricCard({ label, value, change, icon: I, tone = "blue", note }) {
   return <div className="metric-card"><div className="metric-top"><span>{label}</span><div className={`metric-icon ${tone}`}><I size={18}/></div></div><div className="metric-value">{value}</div><div className="metric-foot"><span className="metric-change">{change}</span><span>{note}</span></div></div>;
 }
+function DonutChart({ title, subtitle, segments, total, centerLabel = "Total" }) {
+  const colors = ["#3985bd", "#16a36a", "#d99a32", "#d65b5b"];
+  const safeTotal = Math.max(1, total);
+  let offset = 0;
+  const circles = segments.map((segment, index) => {
+    const length = Math.max(0, segment.value) / safeTotal * 100;
+    const circle = { ...segment, color: segment.color || colors[index % colors.length], length, offset };
+    offset += length;
+    return circle;
+  });
+  return <section className="panel chart-panel">
+    <div className="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div></div>
+    <div className="donut-layout">
+      <div className="donut-wrap">
+        <svg viewBox="0 0 120 120" role="img" aria-label={`${title}: ${total} total`}>
+          <circle cx="60" cy="60" r="43" fill="none" stroke="var(--chart-track, #e8edf2)" strokeWidth="13" />
+          {circles.map((segment, i) => <circle key={`${segment.label}-${i}`} cx="60" cy="60" r="43" fill="none" stroke={segment.color} strokeWidth="13" strokeDasharray={`${segment.length * 2.702} 270.2`} strokeDashoffset={-segment.offset * 2.702} transform="rotate(-90 60 60)" />)}
+        </svg>
+        <div className="donut-center"><strong>{total}</strong><span>{centerLabel}</span></div>
+      </div>
+      <div className="chart-legend">{segments.map((segment, i) => <div className="legend-row" key={`${segment.label}-${i}`}><span className="legend-dot" style={{background: segment.color || colors[i % colors.length]}}/><span>{segment.label}</span><strong>{segment.value}</strong></div>)}</div>
+    </div>
+  </section>;
+}
+
+function WorkloadChart({ drivers }) {
+  const top = [...drivers].sort((a,b) => b.active-a.active).slice(0,8);
+  const max = Math.max(1, ...top.map(d=>d.active));
+  return <section className="panel chart-panel">
+    <div className="panel-heading"><div><h3>Driver workload comparison</h3><p>Active deliveries assigned to each driver</p></div><span className="live-label"><span/> LIVE DATA</span></div>
+    <div className="horizontal-chart">{top.map(d=><div className="horizontal-chart-row" key={d.id}><div className="horizontal-chart-label"><span>{d.name}</span><small>{d.id}</small></div><div className="horizontal-chart-track"><span style={{width:`${d.active/max*100}%`}}/></div><strong>{d.active}</strong></div>)}</div>
+    <div className="chart-footnote">Sorted from highest to lowest active workload. Updates when delivery statuses change.</div>
+  </section>;
+}
+
+function CityProgressChart({ deliveries }) {
+  const rows = CITIES.map(city => {
+    const list = deliveries.filter(d=>d.city===city);
+    return { city, total:list.length, completed:list.filter(d=>d.status==="Completed").length, delayed:list.filter(d=>d.status==="Delayed").length, active:list.filter(d=>d.status!=="Completed"&&d.status!=="Delayed").length };
+  });
+  return <section className="panel chart-panel">
+    <div className="panel-heading"><div><h3>Delivery progress by city</h3><p>Current delivery status mix across regions</p></div></div>
+    <div className="city-progress-chart">{rows.map(row=><div className="city-progress-row" key={row.city}><div className="city-progress-title"><strong>{row.city}</strong><span>{row.total} deliveries</span></div><div className="stacked-track" aria-label={`${row.city}: ${row.completed} completed, ${row.active} active, ${row.delayed} delayed`}><span className="stack-completed" style={{width:`${row.completed/Math.max(1,row.total)*100}%`}}/><span className="stack-active" style={{width:`${row.active/Math.max(1,row.total)*100}%`}}/><span className="stack-delayed" style={{width:`${row.delayed/Math.max(1,row.total)*100}%`}}/></div><div className="city-progress-legend"><span>{row.completed} completed</span><span>{row.active} active</span><span>{row.delayed} delayed</span></div></div>)}</div>
+    <div className="chart-legend-inline"><span><i className="stack-completed"/> Completed</span><span><i className="stack-active"/> Active</span><span><i className="stack-delayed"/> Delayed</span></div>
+  </section>;
+}
+
+function OperationsFlow() {
+  return <section className="panel flow-panel">
+    <div className="panel-heading"><div><h3>How SwiftRoute handles a delivery</h3><p>Operational workflow, including connectivity interruptions</p></div></div>
+    <div className="workflow">
+      <div className="workflow-step"><span className="workflow-icon blue"><Package size={17}/></span><strong>Delivery received</strong><small>Order enters the system</small></div>
+      <span className="workflow-arrow">→</span>
+      <div className="workflow-step"><span className="workflow-icon blue"><Truck size={17}/></span><strong>Driver assigned</strong><small>Workload is reviewed</small></div>
+      <span className="workflow-arrow">→</span>
+      <div className="workflow-step"><span className="workflow-icon amber"><ShieldAlert size={17}/></span><strong>Risk monitored</strong><small>Exceptions are flagged</small></div>
+      <span className="workflow-arrow">→</span>
+      <div className="workflow-branches"><div className="workflow-branch online"><Wifi size={15}/><span><strong>Online</strong><small>Updates can be synced</small></span></div><div className="workflow-branch offline"><WifiOff size={15}/><span><strong>Offline</strong><small>Updates saved locally</small></span></div></div>
+      <span className="workflow-arrow">→</span>
+      <div className="workflow-step"><span className="workflow-icon green"><CheckCircle2 size={17}/></span><strong>Delivery completed</strong><small>Status is updated</small></div>
+    </div>
+    <div className="chart-footnote">The current prototype stores offline changes on this device. It does not yet synchronise across devices or to a central server.</div>
+  </section>;
+}
+
 function Overview({ deliveries, drivers, pending, completed, delayed, atRisk, onTimeRate, highRisk, go }) {
   const cityData = CITIES.map(city => {
     const list = deliveries.filter(d => d.city === city);
@@ -364,6 +437,24 @@ function Overview({ deliveries, drivers, pending, completed, delayed, atRisk, on
         <div className="panel-note"><Truck size={15}/> 15 drivers currently registered</div>
       </section>
     </div>
+    <div className="analytics-grid">
+      <DonutChart title="Delivery status breakdown" subtitle="Share of all current deliveries" total={deliveries.length} centerLabel="Deliveries" segments={[
+        {label:"Pending",value:deliveries.filter(d=>d.status==="Pending").length,color:"#3985bd"},
+        {label:"Completed",value:completed,color:"#16a36a"},
+        {label:"In transit",value:deliveries.filter(d=>d.status==="In Transit").length,color:"#d99a32"},
+        {label:"Delayed",value:delayed,color:"#d65b5b"}
+      ]}/>
+      <DonutChart title="Active delivery risk" subtitle="Heuristic risk bands, excluding completed orders" total={deliveries.filter(d=>d.status!=="Completed").length} centerLabel="Active" segments={[
+        {label:"Low risk",value:deliveries.filter(d=>d.status!=="Completed"&&d.risk<45).length,color:"#16a36a"},
+        {label:"Medium risk",value:deliveries.filter(d=>d.status!=="Completed"&&d.risk>=45&&d.risk<70).length,color:"#d99a32"},
+        {label:"High risk",value:deliveries.filter(d=>d.status!=="Completed"&&d.risk>=70).length,color:"#d65b5b"}
+      ]}/>
+    </div>
+    <div className="analytics-grid analytics-grid-wide">
+      <WorkloadChart drivers={drivers}/>
+      <CityProgressChart deliveries={deliveries}/>
+    </div>
+    <OperationsFlow/>
     <section className="panel exceptions-panel">
       <div className="panel-heading"><div><h3>Priority exceptions</h3><p>Deliveries that may need immediate intervention</p></div><button className="text-button" onClick={() => go("intelligence")}>View all alerts <ArrowRight size={14}/></button></div>
       <div className="table-wrap"><table><thead><tr><th>DELIVERY</th><th>DESTINATION</th><th>DRIVER</th><th>RISK</th><th>RECOMMENDED ACTION</th></tr></thead><tbody>
@@ -503,7 +594,6 @@ function SimulatorPage({ drivers, deliveries, simDriver, setSimDriver, simulatio
       {!simulation?<div className="empty-state"><Activity size={30}/><h3>Ready to simulate</h3><p>Select a disruption and run the scenario.</p></div>:<>
         <div className="sim-impact"><div><span>{primaryMetricLabel}</span><strong>{primaryMetricValue}</strong></div><div><span>{secondaryMetricLabel}</span><strong>{secondaryMetricValue}</strong></div><div><span>Network impact</span><strong className={impactClass === "high" ? "red-text" : impactClass === "medium" ? "amber-text" : "green-text"}>{impact}</strong></div></div>
         <div className="alert-reason"><strong>Impact assessment:</strong> {impactExplanation}</div>
-        {scenario !== "traffic" && <div className="redistribution-list">{redistribution.map(r=><div className="redistribution-row" key={r.driver.id}><div className="avatar small">{r.driver.name.slice(0,1)}</div><div><strong>{r.driver.name}</strong><span>{r.before} active → {r.after} projected</span></div><div className="redistribution-count">+{r.count} deliveries</div></div>)}{!redistribution.length&&<p className="muted">No active deliveries need redistribution.</p>}</div>}
         {scenario === "traffic" && <div className="redistribution-list"><div className="redistribution-row"><div className="avatar small"><Clock3 size={16}/></div><div><strong>Traffic exposure</strong><span>18-point simulated increase to affected delivery risk scores</span></div><div className="redistribution-count">+18 risk</div></div><div className="redistribution-row"><div className="avatar small"><ShieldAlert size={16}/></div><div><strong>New high-risk cases</strong><span>Deliveries crossing the 70-point threshold</span></div><div className="redistribution-count">{newlyHighRisk}</div></div></div>}
         <div className="alert-recommendation"><Sparkles size={15}/><span><strong>Suggested response:</strong> {actionAdvice}</span></div>
         <div className="sim-caveat"><AlertTriangle size={16}/> This is a transparent rule-based illustration, not a predictive model or route optimiser. It does not account for road-network distance, vehicle capacity, time windows or live traffic data.</div>
