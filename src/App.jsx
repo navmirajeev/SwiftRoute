@@ -320,7 +320,7 @@ function App() {
           {page === "overview" && <Overview deliveries={deliveries} drivers={drivers} pending={pending} completed={completed} delayed={delayed} atRisk={atRisk} onTimeRate={onTimeRate} highRisk={highRisk} go={setPage}/>}
           {page === "deliveries" && <DeliveriesPage items={filteredDeliveries} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} cityFilter={cityFilter} setCityFilter={setCityFilter} exportCSV={exportCSV} updateDelivery={updateDelivery}/>}
           {page === "intelligence" && <IntelligencePage items={highRisk} all={deliveries}/>}
-          {page === "driver" && <DriverPage drivers={drivers} selectedDriver={selectedDriver} setSelectedDriver={setSelectedDriver} items={driverDeliveries} updateDelivery={updateDelivery} isOnline={isOnline} queuedCount={queuedCount}/>}
+          {page === "driver" && <DriverPage drivers={drivers} selectedDriver={selectedDriver} setSelectedDriver={setSelectedDriver} items={driverDeliveries} allDeliveries={deliveries} updateDelivery={updateDelivery} isOnline={isOnline} queuedCount={queuedCount}/>}
           {page === "sync" && <SyncPage queue={data.queue} isOnline={isOnline} syncing={syncing} syncUpdates={syncUpdates} lastSync={lastSync} conflicts={data.conflicts}/>}
           {page === "simulator" && <SimulatorPage drivers={drivers} deliveries={deliveries} simDriver={simDriver} setSimDriver={setSimDriver} simulation={simulation} setSimulation={setSimulation}/>}
         </div>
@@ -399,15 +399,16 @@ function IntelligencePage({ items, all }) {
   </>;
 }
 
-function DriverPage({ drivers, selectedDriver, setSelectedDriver, items, updateDelivery, isOnline, queuedCount }) {
+function DriverPage({ drivers, selectedDriver, setSelectedDriver, items, allDeliveries, updateDelivery, isOnline, queuedCount }) {
   const [notes,setNotes]=useState({});
+  const completedCount = allDeliveries.filter(d => d.driverId === selectedDriver && d.status === "Completed").length;
   return <>
     <PageIntro eyebrow="DRIVER WORKSPACE" title="Driver mode" description="A simplified, mobile-friendly view of assigned deliveries. Updates are saved locally, including while offline."/>
     <div className="driver-controls panel"><div><label className="field-label">SELECT DRIVER</label><select value={selectedDriver} onChange={e=>setSelectedDriver(e.target.value)}>{drivers.map(d=><option key={d.id} value={d.id}>{d.name} · {d.id}</option>)}</select></div><div className="driver-connect"><span className={`connection-dot ${isOnline?"green":"amber"}`}></span><span>{isOnline?"Connected":"Working offline"}</span><span className="muted">· {queuedCount} queued updates</span></div></div>
-    <div className="driver-welcome"><div className="driver-welcome-avatar">{drivers.find(d=>d.id===selectedDriver)?.name.slice(0,1)}</div><div><span>GOOD DAY</span><h2>{drivers.find(d=>d.id===selectedDriver)?.name}</h2><p>{items.length} active deliveries assigned to you</p></div><div className="driver-welcome-stat"><strong>{items.filter(d=>d.status==="Completed").length}</strong><span>Completed today</span></div></div>
+    <div className="driver-welcome"><div className="driver-welcome-avatar">{drivers.find(d=>d.id===selectedDriver)?.name.slice(0,1)}</div><div><span>GOOD DAY</span><h2>{drivers.find(d=>d.id===selectedDriver)?.name}</h2><p>{items.length} active deliveries assigned to you</p></div><div className="driver-welcome-stat"><strong>{completedCount}</strong><span>Completed today</span></div></div>
     <div className="driver-delivery-list">{items.map(d=><article className="driver-delivery panel" key={d.id}><div className="driver-delivery-heading"><div><span className="eyebrow">{d.id}</span><h3>{d.customer}</h3></div><span className={`status-badge ${statusClass(d.status)}`}>{d.status}</span></div><div className="driver-address"><MapPin size={16}/><div><strong>{d.area}, {d.city}</strong><span>{d.distance} km estimated distance · {d.eta} remaining</span></div></div><label className="field-label" htmlFor={`note-${d.id}`}>DELIVERY NOTE (OPTIONAL)</label><input id={`note-${d.id}`} className="note-input" value={notes[d.id]||""} onChange={e=>setNotes(p=>({...p,[d.id]:e.target.value}))} placeholder="e.g. Left with reception"/>
       <div className="driver-actions"><button className="button secondary" onClick={()=>updateDelivery(d.id,"Delayed",notes[d.id]||"Delivery attempt unsuccessful")}><AlertCircle size={15}/> Failed attempt</button><button className="button primary" onClick={()=>updateDelivery(d.id,"Completed",notes[d.id]||"Delivered successfully")}><Check size={15}/> Mark delivered</button></div></article>)}
-      {!items.length&&<div className="empty-state panel"><PackageCheck size={30}/><h3>All caught up!</h3><p>You have no remaining assigned deliveries.</p></div>}
+      {!items.length&&<div className="empty-state panel"><PackageCheck size={30}/><h3>All caught up!</h3><p>You have no remaining assigned deliveries.</p><p className="muted">Completed deliveries: {completedCount}</p></div>}
     </div>
   </>;
 }
@@ -424,15 +425,89 @@ function SyncPage({ queue, isOnline, syncing, syncUpdates, lastSync, conflicts }
 }
 
 function SimulatorPage({ drivers, deliveries, simDriver, setSimDriver, simulation, setSimulation }) {
+  const [scenario, setScenario] = useState("driver");
   const selected = drivers.find(d=>d.id===simDriver);
-  const targets = drivers.filter(d=>d.id!==simDriver).sort((a,b)=>a.active-b.active).slice(0,3);
-  const displaced = deliveries.filter(d=>d.driverId===simDriver&&d.status!=="Completed");
-  const redistributed = targets.map((driver,i)=>({driver, count:Math.ceil(displaced.length/targets.length)+(i<displaced.length%targets.length?1:0)}));
+  const activeDeliveries = deliveries.filter(d=>d.status!=="Completed");
+  const secondUnavailable = drivers.filter(d=>d.id!==simDriver).sort((a,b)=>b.active-a.active)[0];
+  const unavailableIds = scenario === "multiple" ? [simDriver, secondUnavailable?.id].filter(Boolean) : scenario === "driver" ? [simDriver] : [];
+  const displaced = activeDeliveries.filter(d=>unavailableIds.includes(d.driverId));
+
+  // Greedy workload balancing: assign each affected delivery to the currently
+  // least-loaded eligible driver. This is a transparent heuristic, not routing.
+  const targetDrivers = drivers.filter(d=>!unavailableIds.includes(d.id));
+  const projectedLoads = Object.fromEntries(targetDrivers.map(d=>[d.id,d.active]));
+  const assignments = Object.fromEntries(targetDrivers.map(d=>[d.id,0]));
+  const sortedDisplaced = [...displaced].sort((a,b)=>b.risk-a.risk);
+  sortedDisplaced.forEach(delivery=>{
+    const target = targetDrivers.reduce((best,d)=>projectedLoads[d.id] < projectedLoads[best.id] ? d : best, targetDrivers[0]);
+    if (target) {
+      projectedLoads[target.id] += 1;
+      assignments[target.id] += 1;
+    }
+  });
+  const redistribution = targetDrivers
+    .filter(d=>assignments[d.id]>0)
+    .map(d=>({driver:d,count:assignments[d.id],before:d.active,after:projectedLoads[d.id]}))
+    .sort((a,b)=>b.count-a.count);
+  const maxProjectedLoad = Math.max(0,...Object.values(projectedLoads));
+  const overloadedDrivers = Object.values(projectedLoads).filter(load=>load>40).length;
+
+  const trafficAffected = [...activeDeliveries]
+    .sort((a,b)=>(b.risk + b.distance*0.7 + b.workload*0.25) - (a.risk + a.distance*0.7 + a.workload*0.25))
+    .slice(0,Math.ceil(activeDeliveries.length*0.3));
+  const trafficProjected = trafficAffected.map(d=>Math.min(100,d.risk+18));
+  const newlyHighRisk = trafficAffected.filter((d,i)=>d.risk<70&&trafficProjected[i]>=70).length;
+  const avgTrafficRisk = trafficProjected.length ? trafficProjected.reduce((sum,v)=>sum+v,0)/trafficProjected.length : 0;
+
+  let impact = "Low";
+  let impactClass = "low";
+  let affectedCount = displaced.length;
+  let primaryMetricLabel = "Deliveries affected";
+  let primaryMetricValue = displaced.length;
+  let secondaryMetricLabel = "Drivers receiving work";
+  let secondaryMetricValue = redistribution.length;
+  let impactExplanation = "The remaining drivers have sufficient workload headroom in this illustrative scenario.";
+  let actionAdvice = "Monitor workloads and keep the affected deliveries visible until a driver is assigned.";
+  if (scenario === "traffic") {
+    affectedCount = trafficAffected.length;
+    primaryMetricLabel = "Deliveries affected";
+    primaryMetricValue = trafficAffected.length;
+    secondaryMetricLabel = "New high-risk deliveries";
+    secondaryMetricValue = newlyHighRisk;
+    if (newlyHighRisk >= 25 || avgTrafficRisk >= 78) { impact="High"; impactClass="high"; }
+    else if (newlyHighRisk >= 8 || avgTrafficRisk >= 58) { impact="Medium"; impactClass="medium"; }
+    impactExplanation = `A simulated 18-point risk increase is applied to the 30% of active deliveries with the greatest combined risk, distance and driver-workload exposure. Average projected risk: ${Math.round(avgTrafficRisk)}%.`;
+    actionAdvice = newlyHighRisk > 0 ? `Review the ${newlyHighRisk} deliveries that cross into high risk, contact affected customers and check whether nearby drivers can absorb urgent stops.` : "Monitor the most exposed deliveries and keep customers informed about possible delays.";
+  } else {
+    if (maxProjectedLoad >= 43 || overloadedDrivers >= 3 || displaced.length >= 55) { impact="High"; impactClass="high"; }
+    else if (maxProjectedLoad >= 35 || displaced.length >= 25) { impact="Medium"; impactClass="medium"; }
+    impactExplanation = `${unavailableIds.length} driver${unavailableIds.length===1?" is":"s are"} unavailable. The remaining workload is allocated to the least-loaded eligible drivers. Highest projected active workload: ${maxProjectedLoad} deliveries.`;
+    actionAdvice = overloadedDrivers > 0 ? `${overloadedDrivers} drivers would exceed the demo workload threshold of 40 active deliveries. Consider temporary capacity or delaying lower-priority stops.` : `Reassign the ${displaced.length} affected deliveries using the suggested workload split, then review distance and delivery deadlines before confirming.`;
+  }
+  const runLabel = scenario === "traffic" ? "Simulate traffic disruption" : scenario === "multiple" ? "Simulate driver shortage" : "Simulate driver absence";
+
   return <>
-    <PageIntro eyebrow="OPERATIONAL PLANNING" title="What-if simulator" description="Explore how a driver becoming unavailable could affect the delivery network. This simulation does not change live demo records."/>
-    <div className="simulator-layout"><section className="panel simulator-input"><div className="panel-heading"><div><h3>Scenario setup</h3><p>Choose a driver to temporarily remove from the network.</p></div><div className="sim-icon"><Activity size={19}/></div></div><label className="field-label">DRIVER UNAVAILABLE</label><select value={simDriver} onChange={e=>{setSimDriver(e.target.value);setSimulation(false);}}>{drivers.map(d=><option key={d.id} value={d.id}>{d.name} · {d.id}</option>)}</select><div className="scenario-driver"><div className="avatar">{selected?.name.slice(0,1)}</div><div><strong>{selected?.name}</strong><span>{selected?.active} active deliveries · {selected?.delayed} delayed</span></div></div><button className="button primary full" onClick={()=>setSimulation(true)}><Zap size={16}/> Run simulation</button></section>
-    <section className="panel simulator-results"><div className="panel-heading"><div><h3>Suggested redistribution</h3><p>{simulation?"Illustrative workload rebalancing plan":"Run the scenario to see a suggested plan."}</p></div><span className={`status-badge ${simulation?"completed":"pending"}`}>{simulation?"Simulation ready":"Awaiting input"}</span></div>
-      {!simulation?<div className="empty-state"><Activity size={30}/><h3>Ready to simulate</h3><p>Select a driver and run the scenario.</p></div>:<><div className="sim-impact"><div><span>Deliveries affected</span><strong>{displaced.length}</strong></div><div><span>Suggested drivers</span><strong>{targets.length}</strong></div><div><span>Network impact</span><strong className="amber-text">Moderate</strong></div></div><div className="redistribution-list">{redistributed.map(r=><div className="redistribution-row" key={r.driver.id}><div className="avatar small">{r.driver.name.slice(0,1)}</div><div><strong>{r.driver.name}</strong><span>{r.driver.active} currently active</span></div><div className="redistribution-count">+{r.count} deliveries</div></div>)}</div><div className="sim-caveat"><AlertTriangle size={16}/> Illustrative allocation based on current active workload only. A production optimiser would also consider distance, capacity, delivery deadlines and location.</div></>}
+    <PageIntro eyebrow="OPERATIONAL PLANNING" title="What-if simulator" description="Compare illustrative disruption scenarios and see how they could affect delivery risk and driver workloads. Simulations do not change live delivery records."/>
+    <div className="simulator-layout"><section className="panel simulator-input"><div className="panel-heading"><div><h3>Scenario setup</h3><p>Choose an operational disruption to model.</p></div><div className="sim-icon"><Activity size={19}/></div></div>
+      <label className="field-label">DISRUPTION TYPE</label>
+      <select value={scenario} onChange={e=>{setScenario(e.target.value);setSimulation(false);}}>
+        <option value="driver">One driver unavailable</option>
+        <option value="multiple">Two drivers unavailable</option>
+        <option value="traffic">Heavy traffic across the network</option>
+      </select>
+      {scenario !== "traffic" && <><label className="field-label">SELECT DRIVER</label><select value={simDriver} onChange={e=>{setSimDriver(e.target.value);setSimulation(false);}}>{drivers.map(d=><option key={d.id} value={d.id}>{d.name} · {d.id}</option>)}</select><div className="scenario-driver"><div className="avatar">{selected?.name.slice(0,1)}</div><div><strong>{selected?.name}</strong><span>{selected?.active} active deliveries · {selected?.delayed} delayed</span></div></div>{scenario === "multiple" && <p className="muted">The second unavailable driver is automatically selected as the busiest remaining driver: {secondUnavailable?.name || "none"}.</p>}</>}
+      {scenario === "traffic" && <div className="scenario-driver"><div className="avatar"><Activity size={18}/></div><div><strong>Network-wide traffic event</strong><span>Top 30% most exposed active deliveries receive +18 risk points</span></div></div>}
+      <button className="button primary full" onClick={()=>setSimulation(true)}><Zap size={16}/> {runLabel}</button>
+    </section>
+    <section className="panel simulator-results"><div className="panel-heading"><div><h3>Projected operational impact</h3><p>{simulation?"Calculated from the current synthetic delivery dataset":"Run a scenario to calculate its potential impact."}</p></div><span className={`status-badge ${simulation?"completed":"pending"}`}>{simulation?"Simulation ready":"Awaiting input"}</span></div>
+      {!simulation?<div className="empty-state"><Activity size={30}/><h3>Ready to simulate</h3><p>Select a disruption and run the scenario.</p></div>:<>
+        <div className="sim-impact"><div><span>{primaryMetricLabel}</span><strong>{primaryMetricValue}</strong></div><div><span>{secondaryMetricLabel}</span><strong>{secondaryMetricValue}</strong></div><div><span>Network impact</span><strong className={impactClass === "high" ? "red-text" : impactClass === "medium" ? "amber-text" : "green-text"}>{impact}</strong></div></div>
+        <div className="alert-reason"><strong>Impact assessment:</strong> {impactExplanation}</div>
+        {scenario !== "traffic" && <div className="redistribution-list">{redistribution.map(r=><div className="redistribution-row" key={r.driver.id}><div className="avatar small">{r.driver.name.slice(0,1)}</div><div><strong>{r.driver.name}</strong><span>{r.before} active → {r.after} projected</span></div><div className="redistribution-count">+{r.count} deliveries</div></div>)}{!redistribution.length&&<p className="muted">No active deliveries need redistribution.</p>}</div>}
+        {scenario === "traffic" && <div className="redistribution-list"><div className="redistribution-row"><div className="avatar small"><Clock3 size={16}/></div><div><strong>Traffic exposure</strong><span>18-point simulated increase to affected delivery risk scores</span></div><div className="redistribution-count">+18 risk</div></div><div className="redistribution-row"><div className="avatar small"><ShieldAlert size={16}/></div><div><strong>New high-risk cases</strong><span>Deliveries crossing the 70-point threshold</span></div><div className="redistribution-count">{newlyHighRisk}</div></div></div>}
+        <div className="alert-recommendation"><Sparkles size={15}/><span><strong>Suggested response:</strong> {actionAdvice}</span></div>
+        <div className="sim-caveat"><AlertTriangle size={16}/> This is a transparent rule-based illustration, not a predictive model or route optimiser. It does not account for road-network distance, vehicle capacity, time windows or live traffic data.</div>
+      </>}
     </section></div>
   </>;
 }
